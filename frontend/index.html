@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Process Lifecycle &amp; CPU Scheduling Simulator</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/style.css" />
+  <script>
+    // Apply the saved theme before first paint to avoid a flash.
+    try {
+      if (localStorage.getItem('sim-theme') === 'light') document.documentElement.classList.add('light');
+    } catch (e) { /* storage may be blocked */ }
+  </script>
+</head>
+<body>
+
+<div id="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+<!-- ═══════════════════════ HEADER ═══════════════════════ -->
+<header class="app-header">
+  <div class="header-left">
+    <span class="app-logo" aria-hidden="true">⚙</span>
+    <div>
+      <h1 class="app-title">Process Lifecycle &amp; CPU Scheduler</h1>
+      <span class="app-subtitle">Long-term · short-term · medium-term scheduling</span>
+    </div>
+  </div>
+
+  <div class="header-right">
+    <span class="conn-status" id="conn-status" title="Backend connection">
+      <span class="conn-dot"></span><span class="conn-label">connecting…</span>
+    </span>
+
+    <div class="scenario-wrapper">
+      <label class="field-label sr-only" for="scenario-select">Scenario</label>
+      <select id="scenario-select" class="select-input" aria-label="Select scenario">
+        <option value="">— Loading scenarios —</option>
+      </select>
+      <div class="scenario-meta">
+        <strong id="scenario-title">Scenario</strong>
+        <span id="scenario-blurb" class="scenario-blurb">Connecting to the simulator…</span>
+      </div>
+    </div>
+
+    <button id="theme-toggle" class="btn btn-ghost" type="button" title="Toggle light / dark theme" aria-label="Toggle theme">
+      <span id="theme-icon">🌙</span><span id="theme-label">Dark</span>
+    </button>
+  </div>
+</header>
+
+<main class="main-grid">
+
+  <!-- ═══════════════════════ LEFT COLUMN ═══════════════════════ -->
+  <aside class="left-panel">
+
+    <!-- ── Configuration ── -->
+    <section class="panel config-panel">
+      <h2 class="panel-title"><span aria-hidden="true">⚙️</span> Configuration</h2>
+
+      <fieldset class="field-group" id="algorithm-fieldset">
+        <legend class="field-label">CPU Scheduling Algorithm</legend>
+        <div class="radio-group">
+          <label class="radio-label">
+            <input type="radio" name="algorithm" id="algo-fcfs" value="FCFS" checked />
+            <span class="radio-custom" aria-hidden="true"></span>
+            <span class="radio-text"><strong>FCFS</strong><small>First-come, first-served</small></span>
+          </label>
+          <label class="radio-label">
+            <input type="radio" name="algorithm" id="algo-sjf" value="SJF" />
+            <span class="radio-custom" aria-hidden="true"></span>
+            <span class="radio-text"><strong>SJF</strong><small>Shortest job first (remaining)</small></span>
+          </label>
+          <label class="radio-label">
+            <input type="radio" name="algorithm" id="algo-rr" value="RR" />
+            <span class="radio-custom" aria-hidden="true"></span>
+            <span class="radio-text"><strong>Round Robin</strong><small>Time-sliced, preemptive</small></span>
+          </label>
+        </div>
+      </fieldset>
+
+      <div class="field-group" id="quantum-group" hidden>
+        <label class="field-label" for="quantum-input">Round Robin Time Quantum</label>
+        <div class="range-row">
+          <input type="range" id="quantum-range" class="range-input" min="1" max="50" step="1" value="3" />
+          <span class="range-value" id="quantum-display">3</span>
+        </div>
+        <input type="number" id="quantum-input" class="text-input" min="1" max="50" step="1" value="3" />
+      </div>
+
+      <div class="field-group">
+        <div class="toggle-row">
+          <label class="field-label" for="overhead-toggle">Context-Switch Overhead</label>
+          <label class="toggle-switch">
+            <input type="checkbox" id="overhead-toggle" checked />
+            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+          </label>
+        </div>
+        <div id="overhead-value-group">
+          <label class="field-label" for="overhead-value">Overhead per dispatch (time units)</label>
+          <input type="number" id="overhead-value" class="text-input" min="0" max="20" step="1" value="1" />
+        </div>
+        <p class="field-hint">Each dispatch burns this many units before the process runs.</p>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="degree-slider">
+          Degree of Multiprogramming: <span class="badge badge-info" id="degree-display">2</span>
+        </label>
+        <input type="range" id="degree-slider" class="range-input" min="1" max="16" value="2" step="1" />
+        <p class="field-hint">Memory slots: the long-term scheduler admits New processes only while a slot is free.</p>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="starvation-threshold">Starvation Threshold (waits in Ready)</label>
+        <input type="number" id="starvation-threshold" class="text-input" min="1" max="200" step="1" value="18" />
+      </div>
+
+      <div class="field-group">
+        <div class="toggle-row">
+          <label class="field-label" for="auto-swap-toggle">Auto Swap (medium-term)</label>
+          <label class="toggle-switch">
+            <input type="checkbox" id="auto-swap-toggle" />
+            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+          </label>
+        </div>
+        <p class="field-hint">Swaps a waiting process out to free a memory slot, and swaps it back in when the slot frees.</p>
+      </div>
+
+      <button id="apply-config-btn" class="btn btn-primary btn-full" type="button">Apply Configuration</button>
+    </section>
+
+    <!-- ── Add Process ── -->
+    <section class="panel add-process-panel">
+      <h2 class="panel-title"><span aria-hidden="true">➕</span> Add Process (live)</h2>
+      <div class="form-grid">
+        <div class="field-group">
+          <label class="field-label" for="proc-name">Name</label>
+          <input type="text" id="proc-name" class="text-input" placeholder="e.g. Compiler" maxlength="32" />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="proc-pid">PID (optional)</label>
+          <input type="text" id="proc-pid" class="text-input" placeholder="auto" maxlength="12" />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="proc-arrival">Arrival</label>
+          <input type="number" id="proc-arrival" class="text-input" value="0" min="0" max="500" step="1" />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="proc-burst">CPU Burst</label>
+          <input type="number" id="proc-burst" class="text-input" value="6" min="1" max="200" step="1" />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="proc-io-interval">I/O Interval</label>
+          <input type="number" id="proc-io-interval" class="text-input" value="0" min="0" max="200" step="1" />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="proc-io-duration">I/O Duration</label>
+          <input type="number" id="proc-io-duration" class="text-input" value="0" min="0" max="200" step="1" />
+        </div>
+      </div>
+      <p class="field-hint">Arrival in the past is moved to the current tick. I/O interval + duration must both be set or both 0.</p>
+      <button id="add-process-btn" class="btn btn-success btn-full" type="button">Add Process</button>
+    </section>
+
+    <!-- ── Import Excel ── -->
+    <section class="panel import-panel">
+      <h2 class="panel-title"><span aria-hidden="true">📂</span> Import from Excel</h2>
+      <p class="field-hint">
+        Columns: <code>pid</code>, <code>name</code>, <code>arrival</code>, <code>burst</code>,
+        <code>io_interval</code>, <code>io_duration</code>.
+        <a href="/static/sample_processes.xlsx" download>Download sample sheet</a>
+      </p>
+      <label class="file-drop" for="excel-file">
+        <input type="file" id="excel-file" accept=".xlsx,.xlsm" />
+        <span class="file-drop-icon" aria-hidden="true">📄</span>
+        <span id="file-drop-label">Choose an .xlsx file</span>
+      </label>
+      <button id="import-btn" class="btn btn-secondary btn-full" type="button">Import &amp; Load</button>
+
+      <div class="import-table-wrapper" id="import-table-wrapper" hidden>
+        <h3 class="sub-title">Imported rows</h3>
+        <div class="table-scroll">
+          <table class="data-table" id="import-table">
+            <thead>
+              <tr>
+                <th>PID</th><th>Name</th><th>Arrival</th><th>Burst</th><th>I/O Int.</th><th>I/O Dur.</th>
+              </tr>
+            </thead>
+            <tbody id="import-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </aside>
+
+  <!-- ═══════════════════════ CENTER COLUMN ═══════════════════════ -->
+  <section class="center-panel">
+
+    <!-- ─ Control bar ── -->
+    <div class="control-bar">
+      <div class="control-left">
+        <button id="btn-step" class="btn btn-primary" type="button" title="Advance one time unit (Space)">⏭ Step</button>
+        <button id="btn-play" class="btn btn-success" type="button" title="Play / pause (P)">▶ Play</button>
+        <select id="speed-select" class="select-input select-sm" aria-label="Playback speed">
+          <option value="1400">0.5×</option>
+          <option value="800" selected>1×</option>
+          <option value="400">2×</option>
+          <option value="160">5×</option>
+        </select>
+        <button id="btn-reset" class="btn btn-danger" type="button" title="Reset run (R)">↺ Reset</button>
+      </div>
+      <div class="control-right">
+        <span class="time-badge" id="time-display">t = 0</span>
+        <span class="phase-badge phase-live" id="phase-display">LIVE</span>
+      </div>
+    </div>
+
+    <div class="headline-bar" id="headline-bar">
+      <span class="headline-icon" aria-hidden="true">💡</span>
+      <span id="headline">Press Step or Play to start the clock.</span>
+    </div>
+
+    <!-- ── Alerts ── -->
+    <div class="alerts-section" id="alerts-section">
+      <div class="alert-bar alert-convoy" id="alert-convoy" hidden role="alert">
+        <strong>Convoy effect</strong><span id="alert-convoy-msg"></span>
+      </div>
+      <div class="alert-bar alert-starvation" id="alert-starvation" hidden role="alert">
+        <strong>Starvation</strong><span id="alert-starvation-msg"></span>
+      </div>
+      <div class="alert-bar alert-admission" id="alert-admission" hidden role="alert">
+        <strong>Admission blocked</strong><span id="alert-admission-msg"></span>
+      </div>
+      <div class="alert-bar alert-stall" id="alert-stall" hidden role="alert">
+        <strong>Simulation stalled</strong><span id="alert-stall-msg"></span>
+      </div>
+    </div>
+
+    <!-- ── State diagram ── -->
+    <div class="panel state-diagram-panel">
+      <div class="panel-header">
+        <h2 class="panel-title"><span aria-hidden="true">🔄</span> Process State Diagram</h2>
+        <span class="panel-hint">Dots animate each transition recorded this tick</span>
+      </div>
+      <div class="state-diagram-container">
+        <svg id="state-diagram-svg" viewBox="0 0 860 330" preserveAspectRatio="xMidYMid meet" role="img"
+             aria-label="Process state diagram: Future, New, Ready, Running, Waiting, Suspended, Terminated">
+          <defs>
+            <marker id="arr-blue" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+              <polygon points="0 0, 9 3.5, 0 7" fill="#60a5fa" />
+            </marker>
+            <marker id="arr-yellow" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+              <polygon points="0 0, 9 3.5, 0 7" fill="#eab308" />
+            </marker>
+            <marker id="arr-green" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+              <polygon points="0 0, 9 3.5, 0 7" fill="#22c55e" />
+            </marker>
+            <marker id="arr-orange" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+              <polygon points="0 0, 9 3.5, 0 7" fill="#f97316" />
+            </marker>
+            <marker id="arr-purple" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+              <polygon points="0 0, 9 3.5, 0 7" fill="#a855f7" />
+            </marker>
+            <marker id="arr-red" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+              <polygon points="0 0, 9 3.5, 0 7" fill="#ef4444" />
+            </marker>
+          </defs>
+
+          <!-- transition arrows (behind nodes) -->
+          <g class="transition-arrow" id="trans-FUTURE-NEW">
+            <path id="path-FUTURE-NEW" class="arrow-path" d="M 105 141 Q 140 112 184 110"
+                  stroke="#60a5fa" marker-end="url(#arr-blue)" />
+            <text class="arrow-label" x="128" y="128">arrive</text>
+          </g>
+          <g class="transition-arrow" id="trans-NEW-READY">
+            <path id="path-NEW-READY" class="arrow-path" d="M 266 72 L 352 72"
+                  stroke="#eab308" marker-end="url(#arr-yellow)" />
+            <text class="arrow-label" x="309" y="61">admit · long-term</text>
+          </g>
+          <g class="transition-arrow" id="trans-READY-RUNNING">
+            <path id="path-READY-RUNNING" class="arrow-path" d="M 446 72 L 532 72"
+                  stroke="#22c55e" marker-end="url(#arr-green)" />
+            <text class="arrow-label" x="489" y="61">dispatch · short-term</text>
+          </g>
+          <g class="transition-arrow" id="trans-RUNNING-READY">
+            <path id="path-RUNNING-READY" class="arrow-path" d="M 532 62 Q 489 26 446 62"
+                  stroke="#eab308" marker-end="url(#arr-yellow)" />
+            <text class="arrow-label" x="489" y="22">preempt / quantum</text>
+          </g>
+          <g class="transition-arrow" id="trans-RUNNING-WAITING">
+            <path id="path-RUNNING-WAITING" class="arrow-path" d="M 588 126 L 588 207"
+                  stroke="#f97316" marker-end="url(#arr-orange)" />
+            <text class="arrow-label" x="596" y="170" text-anchor="start">I/O request</text>
+          </g>
+          <g class="transition-arrow" id="trans-WAITING-READY">
+            <path id="path-WAITING-READY" class="arrow-path"
+                  d="M 536 244 Q 470 302 420 282 Q 378 262 397 127"
+                  stroke="#eab308" marker-end="url(#arr-yellow)" />
+            <text class="arrow-label" x="446" y="313">I/O complete</text>
+          </g>
+          <g class="transition-arrow" id="trans-RUNNING-TERMINATED">
+            <path id="path-RUNNING-TERMINATED" class="arrow-path" d="M 620 100 Q 675 120 716 147"
+                  stroke="#ef4444" marker-end="url(#arr-red)" />
+            <text class="arrow-label" x="662" y="112">exit</text>
+          </g>
+          <g class="transition-arrow" id="trans-WAITING-TERMINATED">
+            <path id="path-WAITING-TERMINATED" class="arrow-path" d="M 618 236 Q 676 222 718 190"
+                  stroke="#ef4444" stroke-dasharray="4,3" marker-end="url(#arr-red)" />
+            <text class="arrow-label" x="668" y="231">kill</text>
+          </g>
+          <g class="transition-arrow" id="trans-READY-TERMINATED">
+            <path id="path-READY-TERMINATED" class="arrow-path" d="M 436 106 Q 580 205 716 160"
+                  stroke="#ef4444" stroke-dasharray="4,3" marker-end="url(#arr-red)" />
+            <text class="arrow-label" x="566" y="207">kill</text>
+          </g>
+          <g class="transition-arrow" id="trans-READY-SUSPENDED">
+            <path id="path-READY-SUSPENDED" class="arrow-path" d="M 412 125 Q 430 170 410 207"
+                  stroke="#a855f7" stroke-dasharray="5,3" marker-end="url(#arr-purple)" />
+            <text class="arrow-label" x="452" y="178">suspend</text>
+          </g>
+          <g class="transition-arrow" id="trans-RUNNING-SUSPENDED">
+            <path id="path-RUNNING-SUSPENDED" class="arrow-path" d="M 546 116 Q 496 172 445 227"
+                  stroke="#a855f7" stroke-dasharray="5,3" marker-end="url(#arr-purple)" />
+            <text class="arrow-label" x="512" y="196">suspend</text>
+          </g>
+          <g class="transition-arrow" id="trans-WAITING-SUSPENDED">
+            <path id="path-WAITING-SUSPENDED" class="arrow-path" d="M 534 262 Q 492 276 449 264"
+                  stroke="#a855f7" stroke-dasharray="5,3" marker-end="url(#arr-purple)" />
+            <text class="arrow-label" x="492" y="290">suspend</text>
+          </g>
+          <g class="transition-arrow" id="trans-SUSPENDED-READY">
+            <path id="path-SUSPENDED-READY" class="arrow-path" d="M 393 209 L 393 128"
+                  stroke="#eab308" stroke-dasharray="5,3" marker-end="url(#arr-yellow)" />
+            <text class="arrow-label" x="356" y="170">resume</text>
+          </g>
+          <g class="transition-arrow" id="trans-SUSPENDED-WAITING">
+            <path id="path-SUSPENDED-WAITING" class="arrow-path" d="M 447 255 L 532 255"
+                  stroke="#f97316" stroke-dasharray="5,3" marker-end="url(#arr-orange)" />
+            <text class="arrow-label" x="489" y="244">resume → I/O</text>
+          </g>
+          <g class="transition-arrow" id="trans-SUSPENDED-TERMINATED">
+            <path id="path-SUSPENDED-TERMINATED" class="arrow-path" d="M 440 232 Q 580 258 716 184"
+                  stroke="#ef4444" stroke-dasharray="4,3" marker-end="url(#arr-red)" />
+            <text class="arrow-label" x="580" y="252">kill</text>
+          </g>
+          <g class="transition-arrow" id="trans-NEW-TERMINATED">
+            <path id="path-NEW-TERMINATED" class="arrow-path" d="M 236 50 Q 480 2 714 142"
+                  stroke="#ef4444" stroke-dasharray="4,3" marker-end="url(#arr-red)" />
+            <text class="arrow-label" x="470" y="18">kill</text>
+          </g>
+
+          <!-- state nodes -->
+          <g class="state-node state-future" id="state-FUTURE" transform="translate(70,170)">
+            <circle r="46" class="state-circle" />
+            <text y="-8" class="state-label">FUTURE</text>
+            <text y="14" class="state-count" id="count-FUTURE">0</text>
+          </g>
+          <g class="state-node state-new" id="state-NEW" transform="translate(220,80)">
+            <circle r="46" class="state-circle" />
+            <text y="-8" class="state-label">NEW</text>
+            <text y="14" class="state-count" id="count-NEW">0</text>
+          </g>
+          <g class="state-node state-ready" id="state-READY" transform="translate(400,80)">
+            <circle r="46" class="state-circle" />
+            <text y="-8" class="state-label">READY</text>
+            <text y="14" class="state-count" id="count-READY">0</text>
+          </g>
+          <g class="state-node state-running" id="state-RUNNING" transform="translate(580,80)">
+            <circle r="46" class="state-circle" />
+            <text y="-8" class="state-label">RUNNING</text>
+            <text y="14" class="state-count" id="count-RUNNING">0</text>
+          </g>
+          <g class="state-node state-waiting" id="state-WAITING" transform="translate(580,255)">
+            <circle r="46" class="state-circle" />
+            <text y="-8" class="state-label">WAITING</text>
+            <text y="14" class="state-count" id="count-WAITING">0</text>
+          </g>
+          <g class="state-node state-suspended" id="state-SUSPENDED" transform="translate(400,255)">
+            <circle r="46" class="state-circle" />
+            <text y="-8" class="state-label">SUSPENDED</text>
+            <text y="14" class="state-count" id="count-SUSPENDED">0</text>
+          </g>
+          <g class="state-node state-terminated" id="state-TERMINATED" transform="translate(760,170)">
+            <circle r="46" class="state-circle" />
+            <text y="-8" class="state-label">TERMINATED</text>
+            <text y="14" class="state-count" id="count-TERMINATED">0</text>
+          </g>
+
+          <g id="transition-dots" aria-hidden="true"></g>
+        </svg>
+      </div>
+
+      <div class="scheduler-legend">
+        <span class="legend-chip legend-long"><i></i>Long-term: New → Ready (degree limit)</span>
+        <span class="legend-chip legend-short"><i></i>Short-term: Ready → Running (FCFS / SJF / RR)</span>
+        <span class="legend-chip legend-medium"><i></i>Medium-term: swap out / resume (suspended)</span>
+      </div>
+    </div>
+
+    <!-- ── Gantt ── -->
+    <div class="panel gantt-panel">
+      <div class="panel-header">
+        <h2 class="panel-title"><span aria-hidden="true">📊</span> Gantt Chart</h2>
+        <span class="panel-hint">CPU row: process colour · yellow CS = context switch · striped = idle. Scroll to explore.</span>
+      </div>
+      <div class="gantt-scroll-wrapper" id="gantt-scroll-wrapper">
+        <div class="gantt-container" id="gantt-container">
+          <div class="gantt-placeholder" id="gantt-placeholder">Run the simulation to see the timeline.</div>
+        </div>
+      </div>
+      <div class="gantt-legend">
+        <span class="legend-item"><span class="legend-swatch swatch-process"></span>Running process</span>
+        <span class="legend-item"><span class="legend-swatch swatch-cs"></span>Context switch</span>
+        <span class="legend-item"><span class="legend-swatch swatch-idle"></span>Idle</span>
+        <span class="legend-item"><span class="legend-swatch swatch-ready"></span>Ready</span>
+        <span class="legend-item"><span class="legend-swatch swatch-waiting"></span>Waiting</span>
+        <span class="legend-item"><span class="legend-swatch swatch-suspended"></span>Suspended</span>
+        <span class="legend-item"><span class="legend-swatch swatch-terminated"></span>Terminated</span>
+      </div>
+    </div>
+
+    <div class="split-panels">
+      <!-- ── Ready queue ── -->
+      <div class="panel ready-queue-panel">
+        <div class="panel-header">
+          <h2 class="panel-title"><span aria-hidden="true">🗂️</span> Ready Queue</h2>
+          <span class="panel-hint" id="ready-note">FIFO order</span>
+        </div>
+        <div class="ready-queue" id="ready-queue">
+          <span class="queue-empty">Queue is empty.</span>
+        </div>
+      </div>
+
+      <!-- ── Memory map ── -->
+      <div class="panel memory-panel">
+        <div class="panel-header">
+          <h2 class="panel-title"><span aria-hidden="true">🧠</span> Memory Slots</h2>
+          <span class="panel-hint">Used <strong id="memory-used">0</strong> / <span id="memory-degree">0</span></span>
+        </div>
+        <div class="memory-map" id="memory-map"></div>
+        <div class="memory-extra">
+          <span class="mem-tag mem-tag-waiting">Waiting <b id="mem-waiting">0</b></span>
+          <span class="mem-tag mem-tag-suspended">Suspended <b id="mem-suspended">0</b></span>
+          <span class="mem-tag mem-tag-new">New <b id="mem-new">0</b></span>
+          <span class="mem-tag mem-tag-future">Future <b id="mem-future">0</b></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════════════════ RIGHT COLUMN ═══════════════════════ -->
+  <aside class="right-panel">
+
+    <!-- ── Metrics ── -->
+    <section class="panel metrics-panel">
+      <h2 class="panel-title"><span aria-hidden="true">📈</span> Metrics</h2>
+      <div class="metrics-grid">
+        <div class="metric-card" title="CPU busy time ÷ elapsed time">
+          <span class="metric-value" id="metric-cpu-util">0%</span>
+          <span class="metric-label">CPU Utilisation</span>
+        </div>
+        <div class="metric-card" title="Completed processes per time unit">
+          <span class="metric-value" id="metric-throughput">0</span>
+          <span class="metric-label">Throughput</span>
+        </div>
+        <div class="metric-card" title="Dispatches performed">
+          <span class="metric-value" id="metric-ctx-switches">0</span>
+          <span class="metric-label">Context Switches</span>
+        </div>
+        <div class="metric-card" title="Average Ready-queue wait of completed processes">
+          <span class="metric-value" id="metric-avg-wait">—</span>
+          <span class="metric-label">Avg Wait</span>
+        </div>
+        <div class="metric-card" title="Average turnaround of completed processes">
+          <span class="metric-value" id="metric-avg-tat">—</span>
+          <span class="metric-label">Avg Turnaround</span>
+        </div>
+        <div class="metric-card" title="Average time to first CPU dispatch">
+          <span class="metric-value" id="metric-avg-response">—</span>
+          <span class="metric-label">Avg Response</span>
+        </div>
+        <div class="metric-card" title="Time with no runnable process">
+          <span class="metric-value" id="metric-idle-time">0</span>
+          <span class="metric-label">Idle Time</span>
+        </div>
+        <div class="metric-card" title="Time spent in context switches">
+          <span class="metric-value" id="metric-overhead-time">0</span>
+          <span class="metric-label">Overhead Time</span>
+        </div>
+        <div class="metric-card" title="Ticks where a short job was stuck behind a long FCFS job">
+          <span class="metric-value" id="metric-convoy-time">0</span>
+          <span class="metric-label">Convoy Time</span>
+        </div>
+        <div class="metric-card metric-card--completed">
+          <span class="metric-value" id="metric-completed">0</span>
+          <span class="metric-label">Completed</span>
+        </div>
+        <div class="metric-card metric-card--killed">
+          <span class="metric-value" id="metric-killed">0</span>
+          <span class="metric-label">Killed</span>
+        </div>
+        <div class="metric-card metric-card--starved">
+          <span class="metric-value" id="metric-starved">0</span>
+          <span class="metric-label">Starved</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Process table ── -->
+    <section class="panel process-table-panel">
+      <div class="panel-header">
+        <h2 class="panel-title"><span aria-hidden="true">📋</span> Process Table</h2>
+        <span class="panel-hint">Kill works from any state, including Waiting</span>
+      </div>
+      <div class="table-scroll">
+        <table class="data-table process-table" id="process-table">
+          <thead>
+            <tr>
+              <th>PID</th>
+              <th>Name</th>
+              <th>State</th>
+              <th>Rem.</th>
+              <th>Wait</th>
+              <th>TAT</th>
+              <th>Resp.</th>
+              <th>I/O W.</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="process-table-body">
+            <tr>
+              <td colspan="9" class="table-empty">No processes yet. Add or import processes.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ── Event log ── -->
+    <section class="panel event-log-panel">
+      <div class="panel-header">
+        <h2 class="panel-title"><span aria-hidden="true">📜</span> Event Log</h2>
+        <button id="clear-log-btn" class="btn btn-ghost btn-sm" type="button" title="Clear the visible log">Clear</button>
+      </div>
+      <div class="event-log" id="event-log" role="log" aria-live="polite" aria-relevant="additions">
+        <div class="log-entry log-info">
+          <span class="log-time">t=0</span>
+          <span class="log-msg">Simulator initialising…</span>
+        </div>
+      </div>
+    </section>
+  </aside>
+</main>
+
+<!-- ── Summary modal ── -->
+<div class="modal-overlay" id="summary-modal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="summary-title">
+    <div class="modal-icon" aria-hidden="true">🏁</div>
+    <h2 id="summary-title">Simulation finished</h2>
+    <p class="modal-sub" id="summary-sub"></p>
+    <div class="summary-grid" id="summary-grid"></div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" id="summary-close" type="button">Close</button>
+      <button class="btn btn-primary" id="summary-reset" type="button">Run again</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
