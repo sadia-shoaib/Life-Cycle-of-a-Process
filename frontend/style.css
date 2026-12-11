@@ -328,6 +328,7 @@ code { font-family: var(--mono); font-size: 0.86em; background: var(--panel-3); 
 .btn-ghost:hover:not(:disabled) { color: var(--text); border-color: var(--muted); background: var(--panel-2); }
 
 .btn-full { width: 100%; }
+#download-workbook-btn { margin-top: 7px; }
 .btn-sm { padding: 4px 9px; font-size: 0.7rem; }
 
 /* ── 6. Config panel ───────────────────────────────────────── */
@@ -742,7 +743,7 @@ input[type="range"].range-input::-moz-range-thumb {
 .g-seg.state-running   { color: #04140c; }
 .g-seg.is-future { opacity: 0.25; }
 
-.g-seg-label { pointer-events: none; padding: 0 2px; }
+.g-seg-label { pointer-events: none; padding: 0 2px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
 .g-playhead {
   position: absolute;
@@ -968,6 +969,23 @@ input[type="range"].range-input::-moz-range-thumb {
 .data-table tbody tr:last-child td { border-bottom: none; }
 .data-table tbody tr:hover td { background: color-mix(in srgb, var(--accent) 6%, transparent); }
 
+.data-table tfoot td {
+  padding: 7px 8px;
+  font-weight: 800;
+  font-family: var(--mono);
+  color: var(--text);
+  background: var(--panel-2);
+  border-top: 1px solid var(--border);
+  white-space: nowrap;
+}
+.data-table tfoot .avg-row td:first-child {
+  font-family: inherit;
+  font-weight: 700;
+  color: var(--muted);
+  text-align: right;
+  letter-spacing: 0.02em;
+}
+
 .table-empty { text-align: center; color: var(--muted-2); font-style: italic; padding: 16px 8px; }
 
 .process-table .pid-cell { font-family: var(--mono); font-weight: 800; color: var(--text); }
@@ -1030,7 +1048,7 @@ input[type="range"].range-input::-moz-range-thumb {
 .btn-action[data-action="suspend"]:hover { color: var(--accent-yellow); border-color: var(--accent-yellow); background: color-mix(in srgb, var(--accent-yellow) 10%, transparent); }
 .btn-action[data-action="resume"]:hover  { color: var(--accent-green); border-color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 10%, transparent); }
 .btn-action[data-action="preempt"]:hover { color: var(--accent-purple); border-color: var(--accent-purple); background: color-mix(in srgb, var(--accent-purple) 10%, transparent); }
-.btn-action[data-action="io"]:hover      { color: var(--accent-cyan); border-color: var(--accent-cyan); background: color-mix(in srgb, var(--accent-cyan) 10%, transparent); }
+.btn-action[data-action="wait"]:hover    { color: var(--c-waiting); border-color: var(--c-waiting); background: color-mix(in srgb, var(--c-waiting) 10%, transparent); }
 
 /* ── 15. Event log ───────────────────────────────────────── */
 .event-log {
@@ -1066,7 +1084,7 @@ input[type="range"].range-input::-moz-range-thumb {
 .log-entry.log-long     { border-left-color: var(--c-ready); }
 .log-entry.log-short    { border-left-color: var(--c-running); }
 .log-entry.log-medium   { border-left-color: var(--c-suspended); }
-.log-entry.log-io       { border-left-color: var(--c-waiting); }
+.log-entry.log-wait     { border-left-color: var(--c-waiting); }
 .log-entry.log-overhead { border-left-color: var(--c-cs); }
 .log-entry.log-exit     { border-left-color: var(--c-terminated); }
 .log-entry.log-alert    { border-left-color: var(--accent-red); background: color-mix(in srgb, var(--accent-red) 7%, var(--panel-2)); }
@@ -1115,7 +1133,7 @@ input[type="range"].range-input::-moz-range-thumb {
 .summary-grid label { display: block; font-size: 0.6rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted-2); }
 .summary-grid strong { font-size: 1rem; font-variant-numeric: tabular-nums; }
 
-.modal-actions { display: flex; justify-content: center; gap: 9px; }
+.modal-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 9px; }
 
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes modal-pop { from { opacity: 0; transform: scale(0.92) translateY(10px); } }

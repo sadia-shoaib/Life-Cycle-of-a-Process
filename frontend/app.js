@@ -30,8 +30,9 @@ const ACTION_LABELS = {
   suspend: '⏸ Suspend',
   resume: '▶ Resume',
   preempt: '⏭ Preempt',
-  io: '💤 I/O',
+  wait: '⏳ Wait',
 };
+const WAIT_TICKS = 3;
 
 /* ── Runtime state ─────────────────────────────────────────── */
 let sim = null;                 // latest snapshot
@@ -194,36 +195,14 @@ function renderAll(snapshot) {
   renderMemory(snapshot);
   renderMetrics(snapshot);
   renderProcessTable(snapshot);
+  renderWorkbook(snapshot.workbook);
   renderEventLog(snapshot);
   renderConfig(snapshot);
   handlePhase(snapshot);
 }
 
-/* ── Header & scenario ─────────────────────────────────────── */
+/* ── Header & workload ─────────────────────────────────────── */
 function renderScenario(s) {
-  const select = $('scenario-select');
-  const scenarios = s.scenarios || [];
-
-  if (select) {
-    const signature = scenarios.map((x) => x.id).join('|');
-    if (select.dataset.sig !== signature) {
-      select.innerHTML = scenarios
-        .map((x) => `<option value="${esc(x.id)}">${esc(x.title)}</option>`)
-        .join('');
-      select.dataset.sig = signature;
-    }
-
-    const current = s.scenario || {};
-    if (current.id && ![...select.options].some((o) => o.value === current.id)) {
-      const opt = document.createElement('option');
-      opt.value = current.id;
-      opt.textContent = current.title || 'Custom workload';
-      opt.disabled = true;
-      select.appendChild(opt);
-    }
-    if (current.id) select.value = current.id;
-  }
-
   const titleEl = $('scenario-title');
   const blurbEl = $('scenario-blurb');
   if (titleEl) titleEl.textContent = s.scenario ? s.scenario.title : 'Custom workload';
@@ -387,7 +366,7 @@ function renderGantt(s) {
       parts.push(ganttSegment(left, width, 'kind-overhead', '', `context switch ${seg.start}–${seg.end}`, width > 18 ? 'CS' : ''));
     } else {
       const bg = `background:${colorSafe(seg.color)};color:#06111f;`;
-      parts.push(ganttSegment(left, width, 'state-running', bg, `${seg.pid} running ${seg.start}–${seg.end}`, width > 26 ? seg.pid : ''));
+      parts.push(ganttSegment(left, width, 'state-running', bg, `${seg.pid} running ${seg.start}–${seg.end}`, seg.pid));
     }
   }
   parts.push('</div></div>');
@@ -451,13 +430,13 @@ function renderReadyQueue(s) {
 
   if (note) {
     if (cfg.algorithm === 'RR') note.textContent = `Round Robin · quantum ${cfg.quantum}`;
-    else if (cfg.algorithm === 'SJF') note.textContent = 'SJF · shortest remaining first';
+    else if (cfg.algorithm === 'SJF') note.textContent = 'SJF · shortest burst first (non-preemptive)';
     else note.textContent = 'FCFS · first in, first out';
   }
 
   let ordered = ready.slice();
   if (cfg.algorithm === 'SJF') {
-    ordered.sort((a, b) => (a.remaining ?? a.burst) - (b.remaining ?? b.burst) || a.arrival - b.arrival);
+    ordered.sort((a, b) => (a.burst ?? 0) - (b.burst ?? 0) || a.arrival - b.arrival);
   }
 
   if (!ordered.length) {
@@ -540,8 +519,11 @@ function renderMetrics(s) {
   };
 
   set('metric-cpu-util', `${fmtNum(m.utilization, 1)}%`);
+  set('metric-useful-util', `${fmtNum(m.usefulUtilization, 1)}%`);
+  set('metric-elapsed', fmtInt(m.elapsed));
   set('metric-throughput', fmtNum(m.throughput, 3));
   set('metric-ctx-switches', fmtInt(m.contextSwitches));
+  set('metric-avg-ct', fmtNum(m.avgCompletion, 2));
   set('metric-avg-wait', fmtNum(m.avgWait, 2));
   set('metric-avg-tat', fmtNum(m.avgTurnaround, 2));
   set('metric-avg-response', fmtNum(m.avgResponse, 2));
@@ -561,18 +543,22 @@ function actionButtons(p) {
     .map(
       (a) =>
         `<button type="button" class="btn-action" data-action="${a}" data-pid="${esc(p.pid)}"
-                 title="${esc(a)} ${esc(p.pid)}">${ACTION_LABELS[a]}</button>`
+                 title="${a === 'wait' ? `wait ${WAIT_TICKS} ticks for an event` : esc(a) + ' ' + esc(p.pid)}">${ACTION_LABELS[a]}</button>`
     )
     .join('');
 }
 
 function renderProcessTable(s) {
   const tbody = $('process-table-body');
+  const tfoot = $('process-table-foot');
   if (!tbody) return;
 
   const processes = s.processes || [];
+  const m = s.metrics || {};
+
   if (!processes.length) {
-    tbody.innerHTML = '<tr><td colspan="9" class="table-empty">No processes yet. Add or import processes.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="10" class="table-empty">No processes yet. Import a sheet or add processes.</td></tr>';
+    if (tfoot) tfoot.innerHTML = '';
     return;
   }
 
@@ -592,15 +578,28 @@ function renderProcessTable(s) {
             <span>${esc(p.name)}</span>
           </span>${starved}
         </td>
-        <td><span class="state-badge state-${esc(state)}">${esc(p.state)}</span></td>
-        <td>${fmtInt(p.remaining)}</td>
-        <td>${fmtInt(p.wait)}</td>
+        <td><span class="state-badge state-${esc(state)}" title="${p.state === 'WAITING' ? `event wait: ${fmtInt(p.waitRemaining)} tick(s) left` : ''}">${esc(p.state)}</span></td>
+        <td>${fmtInt(p.arrival)}</td>
+        <td>${fmtInt(p.burst)}</td>
+        <td>${fmtInt(p.completion)}</td>
         <td>${fmtInt(p.turnaround)}</td>
+        <td>${fmtInt(p.wt)}</td>
         <td>${fmtInt(p.response)}</td>
-        <td>${fmtInt(p.ioWait)}</td>
         <td><div class="action-btns">${actionButtons(p)}</div></td>
       </tr>`;
   }).join('');
+
+  if (tfoot) {
+    tfoot.innerHTML = `
+      <tr class="avg-row">
+        <td colspan="5">Average of completed processes</td>
+        <td>${fmtNum(m.avgCompletion, 2)}</td>
+        <td>${fmtNum(m.avgTurnaround, 2)}</td>
+        <td>${fmtNum(m.avgWait, 2)}</td>
+        <td>${fmtNum(m.avgResponse, 2)}</td>
+        <td></td>
+      </tr>`;
+  }
 }
 
 /* ── Event log ─────────────────────────────────────────────── */
@@ -727,13 +726,16 @@ function showSummary(s) {
 
   const m = s.metrics || {};
   const rows = [
-    ['CPU utilisation', `${fmtNum(m.utilization, 1)}%`],
+    ['Elapsed time', fmtInt(m.elapsed)],
+    ['CPU utilisation (busy)', `${fmtNum(m.utilization, 1)}%`],
+    ['Useful CPU utilisation', `${fmtNum(m.usefulUtilization, 1)}%`],
     ['Throughput', `${fmtNum(m.throughput, 3)} / tick`],
     ['Context switches', fmtInt(m.contextSwitches)],
     ['Idle time', fmtInt(m.idle)],
     ['Overhead time', fmtInt(m.overheadTime)],
     ['Convoy time', fmtInt(m.convoyTime)],
-    ['Avg wait', fmtNum(m.avgWait, 2)],
+    ['Avg completion', fmtNum(m.avgCompletion, 2)],
+    ['Avg wait (TAT − BT)', fmtNum(m.avgWait, 2)],
     ['Avg turnaround', fmtNum(m.avgTurnaround, 2)],
     ['Avg response', fmtNum(m.avgResponse, 2)],
     ['Completed', fmtInt(m.completed)],
@@ -786,7 +788,7 @@ async function playTick() {
 function startPlay() {
   if (playTimer) return;
   if (!sim || sim.phase !== 'live') {
-    toast('Nothing to play. Reset the run or load a scenario.', 'info');
+    toast('Nothing to play. Import a workbook or add a process first.', 'info');
     return;
   }
   playTimer = setInterval(playTick, speedMs);
@@ -821,54 +823,24 @@ async function resetRun(btn = null) {
   toast('Simulation reset.', 'info');
 }
 
-async function loadPreset(id) {
-  if (!id) return;
-  stopPlay();
-  summaryDismissed = false;
-  hideSummary();
-
-  const snap = await post('/preset', { preset_id: id });
-  if (!snap) return;
-  lastGanttTime = -1;
-  animatedDots.clear();
-  resetLogView();
-  renderAll(snap);
-}
-
 /* ── Process actions ───────────────────────────────────────── */
 async function runAction(action, pid) {
   if (inflight) return;
-
-  if (action === 'io') {
-    const raw = window.prompt(`I/O duration for ${pid} (1–50 ticks):`, '4');
-    if (raw === null) return;
-    const duration = clampInt(raw, 1, 50);
-    if (duration === null) {
-      toast('I/O duration must be a whole number between 1 and 50.', 'error');
-      return;
-    }
-    inflight = true;
-    try {
-      const snap = await post('/process/io', { pid, duration });
-      if (snap) renderAll(snap);
-    } finally {
-      inflight = false;
-    }
-    return;
-  }
 
   const routes = {
     kill: '/process/kill',
     suspend: '/process/suspend',
     resume: '/process/resume',
     preempt: '/process/preempt',
+    wait: '/process/wait',
   };
   const route = routes[action];
   if (!route) return;
 
   inflight = true;
   try {
-    const snap = await post(route, { pid });
+    const body = action === 'wait' ? { pid, ticks: WAIT_TICKS } : { pid };
+    const snap = await post(route, body);
     if (snap) renderAll(snap);
   } finally {
     inflight = false;
@@ -881,19 +853,9 @@ async function addProcess(btn) {
   const pid = ($('proc-pid')?.value || '').trim();
   const arrival = clampInt($('proc-arrival')?.value ?? 0, 0, 500);
   const burst = clampInt($('proc-burst')?.value, 1, 200);
-  const ioInterval = clampInt($('proc-io-interval')?.value ?? 0, 0, 200);
-  const ioDuration = clampInt($('proc-io-duration')?.value ?? 0, 0, 200);
 
   if (arrival === null || burst === null) {
     toast('Arrival must be 0–500 and burst must be 1–200.', 'error');
-    return;
-  }
-  if (ioInterval === null || ioDuration === null) {
-    toast('I/O interval and duration must be between 0 and 200.', 'error');
-    return;
-  }
-  if ((ioInterval === 0) !== (ioDuration === 0)) {
-    toast('Set both an I/O interval and duration, or leave both at 0.', 'error');
     return;
   }
 
@@ -902,8 +864,6 @@ async function addProcess(btn) {
     pid: pid || undefined,
     arrival,
     burst,
-    io_interval: ioInterval,
-    io_duration: ioDuration,
   };
 
   const knownPids = new Set((sim?.processes || []).map((p) => p.pid));
@@ -914,7 +874,7 @@ async function addProcess(btn) {
   hideSummary();
   renderAll(snap);
   const added = (snap.processes || []).find((p) => !knownPids.has(p.pid));
-  toast(`${added ? `${added.pid} (${added.name})` : 'Process'} added at t=${snap.time}.`, 'success');
+  toast(`${added ? `${added.pid} (${added.name})` : 'Process'} added at t=${snap.time}; workbook updated.`, 'success');
 
   const nameInput = $('proc-name');
   const pidInput = $('proc-pid');
@@ -924,19 +884,25 @@ async function addProcess(btn) {
   if (arrivalInput) arrivalInput.value = sim ? sim.time : 0;
 }
 
-/* ── Excel import ──────────────────────────────────────────── */
-function renderImportPreview(rows) {
+/* ── Excel import & workbook ───────────────────────────────── */
+function renderWorkbook(rows) {
   const wrapper = $('import-table-wrapper');
   const tbody = $('import-table-body');
+  const count = $('import-count');
+  const download = $('download-workbook-btn');
   if (!wrapper || !tbody) return;
+
+  if (download) download.disabled = !rows || !rows.length;
 
   if (!rows || !rows.length) {
     wrapper.hidden = true;
     tbody.innerHTML = '';
+    if (count) count.textContent = '0';
     return;
   }
 
   wrapper.hidden = false;
+  if (count) count.textContent = String(rows.length);
   tbody.innerHTML = rows
     .map(
       (p) => `<tr>
@@ -944,11 +910,52 @@ function renderImportPreview(rows) {
         <td>${esc(p.name)}</td>
         <td>${esc(p.arrival)}</td>
         <td>${esc(p.burst)}</td>
-        <td>${esc(p.io_interval ?? 0)}</td>
-        <td>${esc(p.io_duration ?? 0)}</td>
       </tr>`
     )
     .join('');
+}
+
+async function downloadWorkbook(btn) {
+  if (!sim || !sim.workbook || !sim.workbook.length) {
+    toast('No workbook yet. Import a sheet or add a process first.', 'error');
+    return;
+  }
+
+  const label = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Building…';
+  }
+  try {
+    const res = await fetch(`${API_BASE}/workbook`);
+    if (!res.ok) {
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (err) {
+        data = null;
+      }
+      toast((data && data.error) || 'Could not build the workbook.', 'error');
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'process_workbook.xlsx';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`Workbook downloaded (${sim.workbook.length} process(es)).`, 'success');
+  } catch (err) {
+    toast('Download failed: cannot reach the backend.', 'error');
+  } finally {
+    if (btn) {
+      btn.textContent = label;
+      btn.disabled = !sim || !sim.workbook || !sim.workbook.length;
+    }
+  }
 }
 
 async function importExcel(btn) {
@@ -987,8 +994,24 @@ async function importExcel(btn) {
     animatedDots.clear();
     resetLogView();
     renderAll(data);
-    renderImportPreview(data.importedProcesses || []);
-    toast(`Imported ${(data.importedProcesses || []).length} process(es).`, 'success');
+
+    const imported = (data.importedProcesses || []).length;
+    const skipped = data.importSkipped || [];
+    const sheets = data.importSheets || [];
+    const sheetText = sheets.length ? ` from ${sheets.join(', ')}` : '';
+    if (skipped.length) {
+      const first = skipped[0];
+      const where = first.row ? `${first.sheet}!${first.row}` : first.sheet;
+      toast(
+        `Imported ${imported} process(es)${sheetText}. Skipped ${skipped.length} row(s), e.g. ${where}: ${first.reason}.`,
+        'warning'
+      );
+    } else {
+      toast(
+        `Imported ${imported} process(es)${sheetText}. All calculations use this workbook.`,
+        'success'
+      );
+    }
   } catch (err) {
     setConn('offline');
     toast('Import failed: cannot reach the backend.', 'error');
@@ -1133,12 +1156,12 @@ function bindStaticControls() {
     }
   });
 
-  $('scenario-select')?.addEventListener('change', (e) => loadPreset(e.target.value));
-
   $('theme-toggle')?.addEventListener('click', toggleTheme);
 
   $('add-process-btn')?.addEventListener('click', (e) => addProcess(e.currentTarget));
   $('import-btn')?.addEventListener('click', (e) => importExcel(e.currentTarget));
+  $('download-workbook-btn')?.addEventListener('click', (e) => downloadWorkbook(e.currentTarget));
+  $('summary-download')?.addEventListener('click', (e) => downloadWorkbook(e.currentTarget));
 
   $('excel-file')?.addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];

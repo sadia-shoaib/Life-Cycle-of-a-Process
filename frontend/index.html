@@ -34,15 +34,9 @@
       <span class="conn-dot"></span><span class="conn-label">connecting…</span>
     </span>
 
-    <div class="scenario-wrapper">
-      <label class="field-label sr-only" for="scenario-select">Scenario</label>
-      <select id="scenario-select" class="select-input" aria-label="Select scenario">
-        <option value="">— Loading scenarios —</option>
-      </select>
-      <div class="scenario-meta">
-        <strong id="scenario-title">Scenario</strong>
-        <span id="scenario-blurb" class="scenario-blurb">Connecting to the simulator…</span>
-      </div>
+    <div class="scenario-meta">
+      <strong id="scenario-title">Custom workload</strong>
+      <span id="scenario-blurb" class="scenario-blurb">Upload a workbook or add processes to build the schedule.</span>
     </div>
 
     <button id="theme-toggle" class="btn btn-ghost" type="button" title="Toggle light / dark theme" aria-label="Toggle theme">
@@ -71,7 +65,7 @@
           <label class="radio-label">
             <input type="radio" name="algorithm" id="algo-sjf" value="SJF" />
             <span class="radio-custom" aria-hidden="true"></span>
-            <span class="radio-text"><strong>SJF</strong><small>Shortest job first (remaining)</small></span>
+            <span class="radio-text"><strong>SJF</strong><small>Shortest job first (non-preemptive)</small></span>
           </label>
           <label class="radio-label">
             <input type="radio" name="algorithm" id="algo-rr" value="RR" />
@@ -126,7 +120,7 @@
             <span class="toggle-track"><span class="toggle-thumb"></span></span>
           </label>
         </div>
-        <p class="field-hint">Swaps a waiting process out to free a memory slot, and swaps it back in when the slot frees.</p>
+        <p class="field-hint">Swaps a Ready process out to free a memory slot, and swaps it back in when the slot frees.</p>
       </div>
 
       <button id="apply-config-btn" class="btn btn-primary btn-full" type="button">Apply Configuration</button>
@@ -152,16 +146,8 @@
           <label class="field-label" for="proc-burst">CPU Burst</label>
           <input type="number" id="proc-burst" class="text-input" value="6" min="1" max="200" step="1" />
         </div>
-        <div class="field-group">
-          <label class="field-label" for="proc-io-interval">I/O Interval</label>
-          <input type="number" id="proc-io-interval" class="text-input" value="0" min="0" max="200" step="1" />
-        </div>
-        <div class="field-group">
-          <label class="field-label" for="proc-io-duration">I/O Duration</label>
-          <input type="number" id="proc-io-duration" class="text-input" value="0" min="0" max="200" step="1" />
-        </div>
       </div>
-      <p class="field-hint">Arrival in the past is moved to the current tick. I/O interval + duration must both be set or both 0.</p>
+      <p class="field-hint">Arrival in the past is moved to the current tick.</p>
       <button id="add-process-btn" class="btn btn-success btn-full" type="button">Add Process</button>
     </section>
 
@@ -169,8 +155,9 @@
     <section class="panel import-panel">
       <h2 class="panel-title"><span aria-hidden="true">📂</span> Import from Excel</h2>
       <p class="field-hint">
-        Columns: <code>pid</code>, <code>name</code>, <code>arrival</code>, <code>burst</code>,
-        <code>io_interval</code>, <code>io_duration</code>.
+        Every sheet is read (header row can be anywhere in the first 15 rows).
+        Columns: <code>pid</code>, <code>name</code>, <code>arrival</code>, <code>burst</code>.
+        Extra columns are ignored.
         <a href="/static/sample_processes.xlsx" download>Download sample sheet</a>
       </p>
       <label class="file-drop" for="excel-file">
@@ -179,14 +166,21 @@
         <span id="file-drop-label">Choose an .xlsx file</span>
       </label>
       <button id="import-btn" class="btn btn-secondary btn-full" type="button">Import &amp; Load</button>
+      <button id="download-workbook-btn" class="btn btn-ghost btn-full" type="button" disabled>
+        ⬇ Download workbook (.xlsx)
+      </button>
 
       <div class="import-table-wrapper" id="import-table-wrapper" hidden>
-        <h3 class="sub-title">Imported rows</h3>
+        <h3 class="sub-title">Workbook → <span id="import-count">0</span> process(es)</h3>
+        <p class="field-hint">
+          This is the exact input every calculation uses. Manually added processes are appended here
+          and included in the downloaded file.
+        </p>
         <div class="table-scroll">
           <table class="data-table" id="import-table">
             <thead>
               <tr>
-                <th>PID</th><th>Name</th><th>Arrival</th><th>Burst</th><th>I/O Int.</th><th>I/O Dur.</th>
+                <th>PID</th><th>Name</th><th>Arrival</th><th>Burst</th>
               </tr>
             </thead>
             <tbody id="import-table-body"></tbody>
@@ -293,13 +287,13 @@
           <g class="transition-arrow" id="trans-RUNNING-WAITING">
             <path id="path-RUNNING-WAITING" class="arrow-path" d="M 588 126 L 588 207"
                   stroke="#f97316" marker-end="url(#arr-orange)" />
-            <text class="arrow-label" x="596" y="170" text-anchor="start">I/O request</text>
+            <text class="arrow-label" x="596" y="170" text-anchor="start">wait for event</text>
           </g>
           <g class="transition-arrow" id="trans-WAITING-READY">
             <path id="path-WAITING-READY" class="arrow-path"
                   d="M 536 244 Q 470 302 420 282 Q 378 262 397 127"
                   stroke="#eab308" marker-end="url(#arr-yellow)" />
-            <text class="arrow-label" x="446" y="313">I/O complete</text>
+            <text class="arrow-label" x="446" y="313">event complete</text>
           </g>
           <g class="transition-arrow" id="trans-RUNNING-TERMINATED">
             <path id="path-RUNNING-TERMINATED" class="arrow-path" d="M 620 100 Q 675 120 716 147"
@@ -339,7 +333,7 @@
           <g class="transition-arrow" id="trans-SUSPENDED-WAITING">
             <path id="path-SUSPENDED-WAITING" class="arrow-path" d="M 447 255 L 532 255"
                   stroke="#f97316" stroke-dasharray="5,3" marker-end="url(#arr-orange)" />
-            <text class="arrow-label" x="489" y="244">resume → I/O</text>
+            <text class="arrow-label" x="489" y="244">resume → Waiting</text>
           </g>
           <g class="transition-arrow" id="trans-SUSPENDED-TERMINATED">
             <path id="path-SUSPENDED-TERMINATED" class="arrow-path" d="M 440 232 Q 580 258 716 184"
@@ -458,19 +452,31 @@
     <section class="panel metrics-panel">
       <h2 class="panel-title"><span aria-hidden="true">📈</span> Metrics</h2>
       <div class="metrics-grid">
-        <div class="metric-card" title="CPU busy time ÷ elapsed time">
+        <div class="metric-card" title="Busy CPU time (execution + context switches) ÷ elapsed time">
           <span class="metric-value" id="metric-cpu-util">0%</span>
           <span class="metric-label">CPU Utilisation</span>
+        </div>
+        <div class="metric-card" title="Useful process execution ÷ elapsed time (excludes context switches)">
+          <span class="metric-value" id="metric-useful-util">0%</span>
+          <span class="metric-label">Useful CPU Util.</span>
+        </div>
+        <div class="metric-card" title="Elapsed schedule time">
+          <span class="metric-value" id="metric-elapsed">0</span>
+          <span class="metric-label">Elapsed Time</span>
         </div>
         <div class="metric-card" title="Completed processes per time unit">
           <span class="metric-value" id="metric-throughput">0</span>
           <span class="metric-label">Throughput</span>
         </div>
-        <div class="metric-card" title="Dispatches performed">
+        <div class="metric-card" title="Process-to-process switches (the first dispatch is not a switch)">
           <span class="metric-value" id="metric-ctx-switches">0</span>
           <span class="metric-label">Context Switches</span>
         </div>
-        <div class="metric-card" title="Average Ready-queue wait of completed processes">
+        <div class="metric-card" title="Average completion time of completed processes">
+          <span class="metric-value" id="metric-avg-ct">—</span>
+          <span class="metric-label">Avg Completion</span>
+        </div>
+        <div class="metric-card" title="Average WT = TAT − BT of completed processes">
           <span class="metric-value" id="metric-avg-wait">—</span>
           <span class="metric-label">Avg Wait</span>
         </div>
@@ -512,8 +518,8 @@
     <!-- ── Process table ── -->
     <section class="panel process-table-panel">
       <div class="panel-header">
-        <h2 class="panel-title"><span aria-hidden="true">📋</span> Process Table</h2>
-        <span class="panel-hint">Kill works from any state, including Waiting</span>
+        <h2 class="panel-title"><span aria-hidden="true">📋</span> Schedule Results</h2>
+        <span class="panel-hint">TAT = CT − AT · WT = TAT − BT · RT = first start − AT</span>
       </div>
       <div class="table-scroll">
         <table class="data-table process-table" id="process-table">
@@ -522,19 +528,21 @@
               <th>PID</th>
               <th>Name</th>
               <th>State</th>
-              <th>Rem.</th>
-              <th>Wait</th>
+              <th>AT</th>
+              <th>BT</th>
+              <th>CT</th>
               <th>TAT</th>
-              <th>Resp.</th>
-              <th>I/O W.</th>
+              <th>WT</th>
+              <th>RT</th>
               <th>Actions</th>
             </tr>
           </thead>
           <tbody id="process-table-body">
             <tr>
-              <td colspan="9" class="table-empty">No processes yet. Add or import processes.</td>
+              <td colspan="10" class="table-empty">No processes yet. Import a sheet or add processes.</td>
             </tr>
           </tbody>
+          <tfoot id="process-table-foot"></tfoot>
         </table>
       </div>
     </section>
@@ -563,7 +571,8 @@
     <p class="modal-sub" id="summary-sub"></p>
     <div class="summary-grid" id="summary-grid"></div>
     <div class="modal-actions">
-      <button class="btn btn-ghost" id="summary-close" type="button">Close</button>
+      <button class="btn btn-ghost" id="summary-close" type="button">Back to simulator</button>
+      <button class="btn btn-secondary" id="summary-download" type="button">⬇ Workbook</button>
       <button class="btn btn-primary" id="summary-reset" type="button">Run again</button>
     </div>
   </div>

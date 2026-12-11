@@ -7,7 +7,7 @@ import traceback
 from pathlib import Path
 
 from flask import Flask, jsonify, request
-from simulator import SimError, Simulator
+from simulator import WORKLOAD_LIMIT, SimError, Simulator
 
 try:
     from flask_cors import CORS
@@ -60,7 +60,6 @@ def _options_handler(path):
 # ---------------------------------------------------------------------------
 
 sim = Simulator()
-sim.load_preset("lifecycle")
 
 
 # ---------------------------------------------------------------------------
@@ -138,15 +137,6 @@ def api_configure():
     return _handle(sim.configure, **kwargs)
 
 
-@app.route("/api/preset", methods=["POST"])
-def api_preset():
-    data = request.get_json(force=True, silent=True) or {}
-    preset_id = data.get("preset_id")
-    if not preset_id:
-        return jsonify({"error": "preset_id is required"}), 400
-    return _handle(sim.load_preset, preset_id)
-
-
 @app.route("/api/process/add", methods=["POST"])
 def api_process_add():
     data = request.get_json(force=True, silent=True) or {}
@@ -156,10 +146,8 @@ def api_process_add():
         burst = int(data["burst"])
     except (KeyError, TypeError, ValueError) as exc:
         return jsonify({"error": f"Invalid or missing field: {exc}"}), 400
-    io_interval = int(data.get("io_interval", 0))
-    io_duration = int(data.get("io_duration", 0))
     pid = data.get("pid") or None
-    return _handle(sim.add_process, name, arrival, burst, io_interval, io_duration, pid)
+    return _handle(sim.add_process, name, arrival, burst, pid)
 
 
 @app.route("/api/process/kill", methods=["POST"])
@@ -198,17 +186,14 @@ def api_process_preempt():
     return _handle(sim.preempt, pid)
 
 
-@app.route("/api/process/io", methods=["POST"])
-def api_process_io():
+@app.route("/api/process/wait", methods=["POST"])
+def api_process_wait():
     data = request.get_json(force=True, silent=True) or {}
     pid = data.get("pid")
     if not pid:
         return jsonify({"error": "pid is required"}), 400
-    try:
-        duration = int(data["duration"])
-    except (KeyError, TypeError, ValueError):
-        return jsonify({"error": "duration must be an integer"}), 400
-    return _handle(sim.force_io, pid, duration)
+    ticks = data.get("ticks", 3)
+    return _handle(sim.wait, pid, ticks)
 
 
 @app.route("/api/import", methods=["POST"])
@@ -226,30 +211,22 @@ def api_import():
     try:
         file_bytes = file.read()
         wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
-        ws = wb.active
 
-        rows = list(ws.iter_rows(values_only=True))
-        if not rows:
-            return jsonify({"error": "The uploaded file is empty"}), 400
+        def _header_map(values):
+            header = [str(c).strip().lower() if c is not None else "" for c in values]
 
-        # --- Parse header row (case-insensitive) ---
-        header = [str(c).strip().lower() if c is not None else "" for c in rows[0]]
+            def col(candidates):
+                for name in candidates:
+                    if name in header:
+                        return header.index(name)
+                return None
 
-        def _col(candidates):
-            for name in candidates:
-                if name in header:
-                    return header.index(name)
-            return None
-
-        col_pid = _col(["pid", "process id", "process", "id"])
-        col_name = _col(["name", "process name"])
-        col_arrival = _col(["arrival", "arrival time", "at"])
-        col_burst = _col(["burst", "burst time", "cpu burst", "bt"])
-        col_io_interval = _col(["io_interval", "io interval", "i/o interval", "io after"])
-        col_io_duration = _col(["io_duration", "io duration", "i/o duration"])
-
-        if col_arrival is None or col_burst is None:
-            return jsonify({"error": "Sheet must have at least 'arrival' and 'burst' columns"}), 400
+            return {
+                "pid": col(["pid", "process id", "process", "id"]),
+                "name": col(["name", "process name"]),
+                "arrival": col(["arrival", "arrival time", "at"]),
+                "burst": col(["burst", "burst time", "cpu burst", "bt"]),
+            }
 
         def _pid_text(value) -> str:
             if value is None:
@@ -261,53 +238,106 @@ def api_import():
             return str(value).strip()
 
         jobs = []
-        imported_processes = []
+        skipped = []
+        sheets_used = []
+        taken: set[str] = set()
+        limit_hit = False
 
-        for row in rows[1:]:
-            # Skip completely empty rows
-            if all(c is None for c in row):
+        for ws in wb.worksheets:
+            rows = list(ws.iter_rows(values_only=True))
+            header_idx = None
+            cols = None
+            for idx, values in enumerate(rows[:15]):
+                candidate = _header_map(values)
+                if candidate["arrival"] is not None and candidate["burst"] is not None:
+                    header_idx, cols = idx, candidate
+                    break
+
+            if header_idx is None:
                 continue
 
-            def _get(col):
-                return row[col] if col is not None and col < len(row) else None
+            sheets_used.append(ws.title)
 
-            pid_val = _pid_text(_get(col_pid))
-            name_val = str(_get(col_name)).strip() if _get(col_name) is not None else "Process"
+            summary_words = {"average", "avg", "total", "sum", "mean"}
 
-            try:
-                arrival_val = int(float(_get(col_arrival))) if _get(col_arrival) is not None else 0
-                burst_val = int(float(_get(col_burst))) if _get(col_burst) is not None else 1
-            except (TypeError, ValueError):
-                continue  # Skip malformed rows
+            for offset, row in enumerate(rows[header_idx + 1 :], start=header_idx + 2):
+                if all(c is None for c in row):
+                    continue
 
-            io_interval_val = 0
-            io_duration_val = 0
-            try:
-                if _get(col_io_interval) is not None:
-                    io_interval_val = int(float(_get(col_io_interval)))
-                if _get(col_io_duration) is not None:
-                    io_duration_val = int(float(_get(col_io_duration)))
-            except (TypeError, ValueError):
-                pass
+                def _get(key):
+                    col = cols[key]
+                    return row[col] if col is not None and col < len(row) else None
 
-            job = {
-                "pid": pid_val,
-                "name": name_val,
-                "arrival": arrival_val,
-                "burst": burst_val,
-                "io_interval": io_interval_val,
-                "io_duration": io_duration_val,
-            }
-            jobs.append(job)
-            imported_processes.append(job.copy())
+                labels = [
+                    _pid_text(_get("pid")),
+                    str(_get("name") or ""),
+                    str(row[0]) if row else "",
+                ]
+                if any(
+                    text.strip().lower().strip(" .:") in summary_words
+                    for text in labels
+                ):
+                    skipped.append(
+                        {"sheet": ws.title, "row": offset, "reason": "summary row, not a process"}
+                    )
+                    continue
+
+                arrival_raw = _get("arrival")
+                burst_raw = _get("burst")
+                if arrival_raw is None or burst_raw is None:
+                    skipped.append(
+                        {"sheet": ws.title, "row": offset, "reason": "missing arrival or burst"}
+                    )
+                    continue
+
+                try:
+                    arrival_val = int(float(arrival_raw))
+                    burst_val = int(float(burst_raw))
+                except (TypeError, ValueError):
+                    skipped.append(
+                        {"sheet": ws.title, "row": offset, "reason": "arrival/burst must be numbers"}
+                    )
+                    continue
+
+                raw_job = {
+                    "pid": _pid_text(_get("pid")),
+                    "name": str(_get("name")).strip() if _get("name") is not None else "Process",
+                    "arrival": arrival_val,
+                    "burst": burst_val,
+                }
+                if len(jobs) >= WORKLOAD_LIMIT:
+                    limit_hit = True
+                    continue
+                try:
+                    job = sim._normalize_job(raw_job, taken)
+                except SimError as exc:
+                    skipped.append({"sheet": ws.title, "row": offset, "reason": str(exc)})
+                    continue
+                jobs.append(job)
 
         if not jobs:
-            return jsonify({"error": "No valid process rows found in the spreadsheet"}), 400
+            detail = "; ".join(
+                f"{s['sheet']}!{s['row']}: {s['reason']}" if s["row"] else f"{s['sheet']}: {s['reason']}"
+                for s in skipped[:4]
+            )
+            message = "No valid process rows found in the spreadsheet"
+            return jsonify({"error": f"{message}. {detail}" if detail else message}), 400
+
+        if limit_hit:
+            skipped.append(
+                {
+                    "sheet": ", ".join(sheets_used),
+                    "row": None,
+                    "reason": f"only the first {WORKLOAD_LIMIT} processes were loaded",
+                }
+            )
 
         sim._load_jobs(jobs)
         sim.scenario_id = "custom"
         snap = sim.snapshot()
-        snap["importedProcesses"] = imported_processes
+        snap["importedProcesses"] = jobs
+        snap["importSkipped"] = skipped
+        snap["importSheets"] = sheets_used
         return jsonify(snap)
 
     except SimError as exc:
@@ -315,6 +345,66 @@ def api_import():
     except Exception:
         traceback.print_exc()
         return jsonify({"error": "Internal error"}), 500
+
+
+@app.route("/api/workbook", methods=["GET"])
+def api_workbook():
+    """Build and download the current workbook (imported + manually added)."""
+    if not _has_openpyxl:
+        return jsonify({"error": "openpyxl is not installed on this server"}), 500
+    if not sim.workload:
+        return jsonify({"error": "No workbook yet. Import a sheet or add a process first."}), 400
+
+    try:
+        from openpyxl.styles import Font, PatternFill
+        from flask import send_file
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "processes"
+        headers = [
+            "PID", "Name", "Arrival", "Burst",
+            "State", "Completion", "Turnaround", "Wait", "Response",
+        ]
+        ws.append(headers)
+
+        by_pid = {p.pid: p for p in sim.processes}
+        for job in sim.workload:
+            proc = by_pid.get(job["pid"])
+            ws.append(
+                [
+                    job["pid"],
+                    job["name"],
+                    job["arrival"],
+                    job["burst"],
+                    proc.state.title() if proc else "Future",
+                    proc.completion if proc else None,
+                    proc.turnaround if proc else None,
+                    sim._wt(proc) if proc else None,
+                    proc.response if proc else None,
+                ]
+            )
+
+        fill = PatternFill("solid", fgColor="1F2937")
+        for cell in ws[1]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = fill
+        ws.freeze_panes = "A2"
+        for column, width in zip("ABCDEFGHI", (10, 18, 10, 10, 14, 12, 12, 10, 10)):
+            ws.column_dimensions[column].width = width
+
+        stream = io.BytesIO()
+        wb.save(stream)
+        stream.seek(0)
+        return send_file(
+            stream,
+            as_attachment=True,
+            download_name="process_workbook.xlsx",
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+    except Exception:
+        traceback.print_exc()
+        return jsonify({"error": "Could not build the workbook"}), 500
 
 
 # ---------------------------------------------------------------------------
