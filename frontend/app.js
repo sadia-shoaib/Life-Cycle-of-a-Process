@@ -703,6 +703,87 @@ const queueConfig = debounce(async (patch) => {
 }, 320);
 
 /* ── Phase / summary ───────────────────────────────────────── */
+function renderSummaryGantt(s) {
+  const wrap = $('summary-gantt-wrap');
+  const container = $('summary-gantt');
+  if (!wrap || !container) return;
+
+  const gantt = s.gantt || [];
+  const lanes = s.lanes || [];
+  let total = Math.max(s.time || 0, 1);
+  for (const seg of gantt) total = Math.max(total, seg.end || 0);
+
+  const activeLanes = [];
+  for (const lane of lanes) {
+    const segments = (lane.segments || []).filter((seg) => seg.state && seg.state !== 'FUTURE');
+    if (!segments.length) continue;
+    for (const seg of segments) total = Math.max(total, seg.end || 0);
+    activeLanes.push({ lane, segments });
+  }
+
+  if (!gantt.length && !activeLanes.length) {
+    wrap.hidden = true;
+    container.innerHTML = '';
+    return;
+  }
+
+  const pct = (value) => `${(Math.max(value, 0) / total) * 100}%`;
+  const parts = [];
+
+  // CPU row
+  parts.push('<div class="sg-row sg-row-cpu"><div class="sg-label">CPU</div><div class="sg-track">');
+  for (const seg of gantt) {
+    const start = seg.start || 0;
+    const end = seg.end || 0;
+    if (end <= start) continue;
+    const left = pct(start);
+    const width = pct(end - start);
+    if (seg.kind === 'idle') {
+      parts.push(`<div class="sg-seg kind-idle" style="left:${left};width:${width}" title="${esc(`idle ${start}–${end}`)}"></div>`);
+    } else if (seg.kind === 'overhead') {
+      parts.push(
+        `<div class="sg-seg kind-overhead" style="left:${left};width:${width}" title="${esc(`context switch ${start}–${end}`)}">${
+          end - start >= 1 ? '<span class="sg-seg-label">CS</span>' : ''
+        }</div>`
+      );
+    } else {
+      parts.push(
+        `<div class="sg-seg state-running" style="left:${left};width:${width};background:${colorSafe(seg.color)}" title="${esc(`${seg.pid} running ${start}–${end}`)}"><span class="sg-seg-label">${esc(seg.pid)}</span></div>`
+      );
+    }
+  }
+  parts.push('</div></div>');
+
+  // Per-process lanes
+  for (const { lane, segments } of activeLanes) {
+    const dot = `<span class="g-dot" style="background:${colorSafe(lane.color)}"></span>`;
+    parts.push(`<div class="sg-row"><div class="sg-label" title="${esc(`${lane.pid} · ${lane.name}`)}">${dot}${esc(lane.pid)}</div><div class="sg-track">`);
+    for (const seg of segments) {
+      const start = seg.start || 0;
+      const end = seg.end || 0;
+      if (end <= start) continue;
+      const state = String(seg.state || '').toLowerCase();
+      const background = state === 'running' ? `background:${colorSafe(lane.color)};` : '';
+      parts.push(
+        `<div class="sg-seg state-${esc(state)}" style="left:${pct(start)};width:${pct(end - start)};${background}" title="${esc(`${lane.pid} ${seg.state} ${start}–${end}`)}"></div>`
+      );
+    }
+    parts.push('</div></div>');
+  }
+
+  // Time axis
+  const step = pickTickStep(total);
+  parts.push('<div class="sg-axis"><div class="sg-axis-spacer"></div><div class="sg-axis-track">');
+  for (let t = 0; t <= total; t += step) {
+    const align = t === total && t !== 0 ? 'transform:translateX(-100%);' : '';
+    parts.push(`<div class="sg-tick" style="left:${pct(t)};${align}"><span>${t}</span></div>`);
+  }
+  parts.push('</div></div>');
+
+  container.innerHTML = parts.join('');
+  wrap.hidden = false;
+}
+
 function handlePhase(s) {
   if (s.phase === 'finished') {
     stopPlay();
@@ -753,6 +834,7 @@ function showSummary(s) {
       .join('');
   }
 
+  renderSummaryGantt(s);
   modal.hidden = false;
 }
 
@@ -948,6 +1030,49 @@ async function downloadWorkbook(btn) {
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast(`Workbook downloaded (${sim.workbook.length} process(es)).`, 'success');
+  } catch (err) {
+    toast('Download failed: cannot reach the backend.', 'error');
+  } finally {
+    if (btn) {
+      btn.textContent = label;
+      btn.disabled = !sim || !sim.workbook || !sim.workbook.length;
+    }
+  }
+}
+
+async function downloadReport(btn) {
+  if (!sim || !sim.workbook || !sim.workbook.length) {
+    toast('No workbook yet. Import a sheet or add a process first.', 'error');
+    return;
+  }
+
+  const label = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Building…';
+  }
+  try {
+    const res = await fetch(`${API_BASE}/report.pdf`);
+    if (!res.ok) {
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (err) {
+        data = null;
+      }
+      toast((data && data.error) || 'Could not build the PDF report.', 'error');
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'simulation_report.pdf';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('PDF report downloaded (input table, Gantt chart, summary, results).', 'success');
   } catch (err) {
     toast('Download failed: cannot reach the backend.', 'error');
   } finally {
@@ -1162,6 +1287,7 @@ function bindStaticControls() {
   $('import-btn')?.addEventListener('click', (e) => importExcel(e.currentTarget));
   $('download-workbook-btn')?.addEventListener('click', (e) => downloadWorkbook(e.currentTarget));
   $('summary-download')?.addEventListener('click', (e) => downloadWorkbook(e.currentTarget));
+  $('summary-pdf')?.addEventListener('click', (e) => downloadReport(e.currentTarget));
 
   $('excel-file')?.addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];

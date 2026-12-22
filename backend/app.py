@@ -21,6 +21,12 @@ try:
 except ImportError:
     _has_openpyxl = False
 
+try:
+    import reportlab  # noqa: F401
+    _has_reportlab = True
+except ImportError:
+    _has_reportlab = False
+
 # ---------------------------------------------------------------------------
 # App & CORS setup
 # ---------------------------------------------------------------------------
@@ -405,6 +411,57 @@ def api_workbook():
     except Exception:
         traceback.print_exc()
         return jsonify({"error": "Could not build the workbook"}), 500
+
+
+@app.route("/api/report.pdf", methods=["GET"])
+def api_report_pdf():
+    """Build and download the simulation report (inputs, Gantt, summary, results)."""
+    if not _has_reportlab:
+        return jsonify({"error": "reportlab is not installed on this server"}), 500
+    if not sim.workload:
+        return jsonify({"error": "No workbook yet. Import a sheet or add a process first."}), 400
+
+    try:
+        from flask import send_file
+        from pdf_report import build_pdf_report
+
+        snap = sim.snapshot()
+        by_pid = {p.pid: p for p in sim.processes}
+        results = []
+        for job in sim.workload:
+            proc = by_pid.get(job["pid"])
+            results.append(
+                {
+                    "pid": job["pid"],
+                    "name": job["name"],
+                    "arrival": job["arrival"],
+                    "burst": job["burst"],
+                    "state": proc.state.title() if proc else "Future",
+                    "completion": proc.completion if proc else None,
+                    "turnaround": proc.turnaround if proc else None,
+                    "wait": sim._wt(proc) if proc else None,
+                    "response": proc.response if proc else None,
+                }
+            )
+
+        pdf_bytes = build_pdf_report(
+            snap["config"],
+            snap["time"],
+            snap["workbook"],
+            results,
+            snap["metrics"],
+            snap["gantt"],
+            snap["lanes"],
+        )
+        return send_file(
+            io.BytesIO(pdf_bytes),
+            as_attachment=True,
+            download_name="simulation_report.pdf",
+            mimetype="application/pdf",
+        )
+    except Exception:
+        traceback.print_exc()
+        return jsonify({"error": "Could not build the PDF report"}), 500
 
 
 # ---------------------------------------------------------------------------

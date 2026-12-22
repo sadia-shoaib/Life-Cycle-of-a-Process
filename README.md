@@ -25,6 +25,8 @@ backend and a vanilla HTML/CSS/JS frontend.
   calculation runs on that data
 - "Download workbook" exports the current input (imported + added processes) together with
   CT / TAT / WT / RT results; the exported file can be imported again
+- Finished-run summary shows the Gantt chart alongside the metrics, and "Download PDF"
+  produces a report with the input table, Gantt chart, summary calculations and results
 - Live workbook preview in the import panel, updated on import and after each manual add
 - Keyboard shortcuts and dark/light themes
 
